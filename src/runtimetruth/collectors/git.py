@@ -35,6 +35,8 @@ def _run_git(
         raise CollectionError("git is not available on this host") from exc
     except subprocess.TimeoutExpired as exc:
         raise CollectionError("git timed out while inspecting the repository") from exc
+    except OSError as exc:
+        raise CollectionError(f"could not start git: {exc.strerror}") from exc
 
     if completed.returncode not in allowed_returncodes:
         raise CollectionError(f"git command failed with exit status {completed.returncode}")
