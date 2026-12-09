@@ -6,6 +6,10 @@ RuntimeTruth is pre-release software. Snapshot and report schemas are versioned 
 
 ## [Unreleased]
 
+### Fixed
+
+- report JSON integers exceeding Python's digit limit as snapshot input errors instead of uncaught exceptions.
+
 ## [0.2.4] - 2026-11-10
 
 ### Fixed
