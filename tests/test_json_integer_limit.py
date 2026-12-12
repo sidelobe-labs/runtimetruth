@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from runtimetruth import cli
+from runtimetruth.attestation import AttestationError, load_statement
 from runtimetruth.model import Snapshot, SnapshotFormatError
 
 
@@ -40,3 +41,11 @@ def test_snapshot_integer_limit_is_a_cli_error(
     assert captured.out == ""
     assert str(path) in captured.err
     assert "integer string conversion" in captured.err
+
+
+def test_statement_integer_limit_is_an_attestation_error(tmp_path, oversized_integer_json) -> None:
+    path = tmp_path / "oversized.intoto.json"
+    path.write_text(oversized_integer_json, encoding="utf-8")
+
+    with pytest.raises(AttestationError, match="integer string conversion"):
+        load_statement(str(path))

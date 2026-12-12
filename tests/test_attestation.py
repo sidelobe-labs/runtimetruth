@@ -2,6 +2,7 @@ import json
 import select
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import rfc8785
@@ -166,6 +167,8 @@ def test_validate_statement_rejects_different_baseline_digest() -> None:
         lambda statement: statement["subject"][0].update({"name": "other"}),
         lambda statement: statement["subject"][0]["digest"].update({"sha512": "00"}),
         lambda statement: statement["predicate"].update({"canonicalization": "custom"}),
+        lambda statement: statement["predicate"].update({"attestation_schema_version": True}),
+        lambda statement: statement["predicate"].update({"snapshot_schema_version": True}),
     ],
 )
 def test_validate_statement_rejects_schema_or_trust_mutations(mutation) -> None:
@@ -191,24 +194,20 @@ def test_sign_statement_uses_cosign_sign_blob(monkeypatch, tmp_path) -> None:
     def fake_run(args, **kwargs):
         calls.append(args)
         assert kwargs["capture_output"] is False
-        bundle_path.write_text('{"test":true}', encoding="utf-8")
+        Path(args[args.index("--bundle") + 1]).write_text('{"test":true}', encoding="utf-8")
         return subprocess.CompletedProcess(args=args, returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("runtimetruth.attestation.subprocess.run", fake_run)
 
     sign_statement(str(statement_path), str(bundle_path))
 
-    assert calls == [
-        [
-            "/usr/bin/cosign",
-            "sign-blob",
-            str(statement_path),
-            "--bundle",
-            str(bundle_path),
-            "--yes",
-        ]
-    ]
-    assert bundle_path.is_file()
+    assert len(calls) == 1
+    assert calls[0][:4] == ["/usr/bin/cosign", "sign-blob", str(statement_path), "--bundle"]
+    assert calls[0][5:] == ["--yes"]
+    staged = Path(calls[0][4])
+    assert staged != bundle_path
+    assert not staged.exists()
+    assert bundle_path.read_text(encoding="utf-8") == '{"test":true}'
 
 
 def test_create_signed_attestation_writes_statement_and_bundle(
@@ -226,8 +225,10 @@ def test_create_signed_attestation_writes_statement_and_bundle(
 
     def fake_run(args, **kwargs):
         assert args[0:2] == ["/usr/bin/cosign", "sign-blob"]
-        assert statement_path.read_bytes() == statement_bytes(snapshot)
-        bundle_path.write_text('{"test":true}', encoding="utf-8")
+        assert Path(args[2]).read_bytes() == statement_bytes(snapshot)
+        assert not statement_path.exists()
+        assert not bundle_path.exists()
+        Path(args[args.index("--bundle") + 1]).write_text('{"test":true}', encoding="utf-8")
         return subprocess.CompletedProcess(args=args, returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("runtimetruth.attestation.subprocess.run", fake_run)
@@ -256,7 +257,7 @@ def test_create_signed_attestation_removes_partial_outputs_on_failure(
     )
 
     def fake_run(args, **kwargs):
-        bundle_path.write_text("partial", encoding="utf-8")
+        Path(args[args.index("--bundle") + 1]).write_text("partial", encoding="utf-8")
         return subprocess.CompletedProcess(
             args=args,
             returncode=1,
@@ -275,6 +276,58 @@ def test_create_signed_attestation_removes_partial_outputs_on_failure(
 
     assert not statement_path.exists()
     assert not bundle_path.exists()
+
+
+@pytest.mark.parametrize("occupied", ["statement", "bundle"])
+def test_concurrent_signer_keeps_its_output(tmp_path, monkeypatch, occupied) -> None:
+    statement = tmp_path / "statement"
+    bundle = tmp_path / "bundle"
+    winner = tmp_path / occupied
+
+    def sign(staged, signed, cosign):
+        signed.write_bytes(b"our bundle")
+        winner.write_bytes(b"another writer")
+
+    monkeypatch.setattr("runtimetruth.attestation._sign", sign)
+    with pytest.raises(AttestationError, match="refusing to overwrite"):
+        create_signed_attestation(
+            _snapshot(), statement_path=str(statement), bundle_path=str(bundle)
+        )
+
+    assert winner.read_bytes() == b"another writer"
+    assert list(tmp_path.iterdir()) == [winner]
+
+
+def test_rollback_preserves_replaced_statement(tmp_path, monkeypatch) -> None:
+    statement = tmp_path / "statement"
+    bundle = tmp_path / "bundle"
+    link = Path.hardlink_to
+
+    def publish(path, staged):
+        if path == bundle:
+            statement.unlink()
+            statement.write_bytes(b"replacement")
+            bundle.write_bytes(b"another bundle")
+        link(path, staged)
+
+    monkeypatch.setattr(Path, "hardlink_to", publish)
+    monkeypatch.setattr(
+        "runtimetruth.attestation._sign",
+        lambda staged, signed, cosign: signed.write_bytes(b"our bundle"),
+    )
+    with pytest.raises(AttestationError, match="refusing to overwrite"):
+        create_signed_attestation(
+            _snapshot(), statement_path=str(statement), bundle_path=str(bundle)
+        )
+    assert statement.read_bytes() == b"replacement"
+    assert bundle.read_bytes() == b"another bundle"
+
+
+def test_rejects_same_statement_and_bundle_path(tmp_path) -> None:
+    output = tmp_path / "output"
+    with pytest.raises(AttestationError, match="distinct paths"):
+        create_signed_attestation(_snapshot(), statement_path=str(output), bundle_path=str(output))
+    assert not output.exists()
 
 
 def test_verify_statement_signature_pins_identity(monkeypatch, tmp_path) -> None:
