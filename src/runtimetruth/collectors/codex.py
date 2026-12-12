@@ -50,6 +50,8 @@ def _run_codex_version(binary: Path, *, timeout: float) -> str:
         )
     except subprocess.TimeoutExpired as exc:
         raise CollectionError("codex --version timed out") from exc
+    except OSError as exc:
+        raise CollectionError(f"could not start codex --version: {exc}") from exc
 
     if completed.returncode != 0:
         raise CollectionError(f"codex --version failed with exit status {completed.returncode}")
@@ -69,8 +71,11 @@ def _reader(stdout: TextIO, output: queue.Queue[str | None]) -> None:
 
 
 def _send_message(stdin: TextIO, payload: dict[str, object]) -> None:
-    stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    stdin.flush()
+    try:
+        stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        stdin.flush()
+    except OSError as exc:
+        raise CollectionError(f"could not write to codex app-server: {exc}") from exc
 
 
 def _read_response(
@@ -142,10 +147,10 @@ def _safe_config_value(field: str, value: object) -> JsonScalar:
     raise CollectionError(f"codex config/read returned unsupported value type for {field!r}")
 
 
-def _instruction_sources(result: dict[str, object]) -> tuple[str, ...]:
+def _instruction_sources(result: dict[str, object]) -> tuple[str, ...] | None:
     value = result.get("instructionSources")
     if value is None:
-        return ()
+        return None
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise CollectionError("codex thread/start returned invalid instructionSources")
     return tuple(value)
@@ -165,7 +170,7 @@ def _thread_id(result: dict[str, object]) -> str:
 def _thread_evidence(
     result: dict[str, object],
     *,
-    instruction_sources: tuple[str, ...],
+    instruction_sources: tuple[str, ...] | None,
 ) -> EvidenceRecord:
     thread = result.get("thread")
     if not isinstance(thread, dict):
@@ -202,7 +207,7 @@ def _thread_evidence(
     if sandbox is not None:
         data["sandbox"] = _safe_json(sandbox, field="sandbox")
 
-    if "instructionSources" in result:
+    if instruction_sources is not None:
         data["instruction_sources"] = json.dumps(
             list(instruction_sources),
             separators=(",", ":"),
@@ -591,9 +596,10 @@ def collect_codex_runtime(
     records = [runtime, effective_config]
     if thread is not None:
         records.append(thread)
+    if instruction_sources is not None:
         records.append(
             _instruction_file_evidence(
-                instruction_sources or (),
+                instruction_sources,
                 cwd=resolved_cwd,
             )
         )

@@ -103,7 +103,7 @@ The baseline contents are not duplicated into the statement predicate.
 
 Cosign may ask you to authenticate through a browser or device URL when signing locally. RuntimeTruth displays those instructions as they arrive and forwards terminal input. An OIDC-enabled CI job can sign non-interactively.
 
-RuntimeTruth refuses to overwrite an existing statement or bundle. A failed or interrupted signing command does not count as an attestation.
+RuntimeTruth signs in temporary directories alongside the requested outputs. It publishes each completed file with a hard link, so both destination filesystems need to support hard links. The statement and bundle must have distinct, unused paths. A failed or interrupted signing command does not count as an attestation.
 
 ## 4. Verify identity and runtime
 

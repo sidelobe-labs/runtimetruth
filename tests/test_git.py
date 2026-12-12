@@ -81,6 +81,35 @@ def test_collector_preserves_repository_path_whitespace(
     assert evidence.data["dirty"] is True
 
 
+@pytest.mark.parametrize("ignore", ["all", "dirty"])
+@pytest.mark.parametrize("change", ["tracked", "untracked"])
+def test_collector_detects_submodule_changes_hidden_by_ignore_settings(
+    tmp_path: Path, ignore: str, change: str
+) -> None:
+    repository, _ = _repository(tmp_path)
+    source_parent = tmp_path / "source"
+    source_parent.mkdir()
+    source, _ = _repository(source_parent)
+    _git(
+        repository,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        str(source),
+        "dependency",
+    )
+    _git(repository, "commit", "-q", "-am", "add dependency")
+    _git(repository, "config", "submodule.dependency.ignore", ignore)
+
+    assert collect_git_repository(str(repository)).data["dirty"] is False
+
+    changed_path = "tracked.txt" if change == "tracked" else "untracked.txt"
+    (repository / "dependency" / changed_path).write_text("local change\n", encoding="utf-8")
+
+    assert collect_git_repository(str(repository)).data["dirty"] is True
+
+
 def test_collector_represents_detached_head(tmp_path: Path) -> None:
     repository, head_commit = _repository(tmp_path)
     _git(repository, "checkout", "-q", "--detach", head_commit)
@@ -103,3 +132,21 @@ def test_collector_rejects_non_repository_path(tmp_path: Path) -> None:
 def test_missing_path_remains_collection_error(tmp_path: Path) -> None:
     with pytest.raises(CollectionError, match="does not exist"):
         collect_git_repository(str(tmp_path / "missing"))
+
+
+@pytest.mark.parametrize("suffix", ["\r", "\r\n"], ids=["cr", "crlf"])
+def test_collector_preserves_carriage_returns_in_repository_path(
+    tmp_path: Path, suffix: str
+) -> None:
+    repository, head_commit = _repository(tmp_path)
+    repository = repository.rename(tmp_path / f"repo{suffix}")
+    (repository / "untracked.txt").write_text("local change\n", encoding="utf-8")
+    sibling, _ = _repository(tmp_path)
+    _git(sibling, "commit", "-q", "--allow-empty", "-m", "different repository")
+    sibling.rename(tmp_path / "repo\n")
+
+    evidence = collect_git_repository(str(repository))
+
+    assert evidence.data["repository_root"] == str(repository.resolve())
+    assert evidence.data["head_commit"] == head_commit
+    assert evidence.data["dirty"] is True
