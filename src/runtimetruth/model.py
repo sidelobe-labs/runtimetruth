@@ -216,6 +216,10 @@ class Snapshot:
             decoded = json.loads(payload, object_pairs_hook=_reject_duplicate_keys)
         except json.JSONDecodeError as exc:
             raise SnapshotFormatError(f"invalid JSON: {exc.msg}") from exc
+        except SnapshotFormatError:
+            raise
+        except ValueError as exc:
+            raise SnapshotFormatError(f"invalid JSON: {exc}") from exc
 
         return cls.from_dict(decoded)
 
