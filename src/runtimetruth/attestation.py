@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import rfc8785
 
@@ -117,6 +121,50 @@ def write_statement(snapshot: Snapshot, statement_path: str) -> str:
     return snapshot_sha256(snapshot)
 
 
+def _require_new(path: Path) -> None:
+    if path.exists() or path.is_symlink():
+        raise AttestationError(f"refusing to overwrite existing file: {str(path)!r}")
+
+
+@contextmanager
+def _stage(destination: Path) -> Iterator[Path]:
+    # Keep each file on its destination filesystem for exclusive publication by link.
+    try:
+        with TemporaryDirectory(dir=destination.parent) as directory:
+            yield Path(directory) / destination.name
+    except OSError as exc:
+        raise AttestationError(f"could not write {str(destination)!r}: {exc.strerror}") from exc
+
+
+def _publish(staged: Path, destination: Path) -> None:
+    try:
+        destination.hardlink_to(staged)
+    except FileExistsError as exc:
+        message = f"refusing to overwrite existing file: {str(destination)!r}"
+        raise AttestationError(message) from exc
+    except OSError as exc:
+        raise AttestationError(f"could not publish {str(destination)!r}: {exc.strerror}") from exc
+
+
+def _sign(statement: Path, bundle: Path, cosign: str) -> None:
+    _run_cosign(
+        [
+            _resolve_cosign(cosign),
+            "sign-blob",
+            str(statement),
+            "--bundle",
+            str(bundle),
+            "--yes",
+        ],
+        operation="sign-blob",
+        interactive=True,
+    )
+    if not bundle.is_file():
+        raise AttestationError("cosign did not produce a bundle")
+    if bundle.stat().st_size == 0:
+        raise AttestationError("cosign produced an empty bundle")
+
+
 def sign_statement(
     statement_path: str,
     bundle_path: str,
@@ -126,35 +174,13 @@ def sign_statement(
     """Keylessly sign a canonical RuntimeTruth statement into a Sigstore bundle."""
     statement = Path(statement_path)
     bundle = Path(bundle_path)
-
     if not statement.is_file():
         raise AttestationError(f"attestation statement does not exist: {statement_path!r}")
-    if bundle.exists():
-        raise AttestationError(f"refusing to overwrite existing file: {bundle_path!r}")
+    _require_new(bundle)
 
-    executable = _resolve_cosign(cosign)
-    try:
-        _run_cosign(
-            [
-                executable,
-                "sign-blob",
-                str(statement),
-                "--bundle",
-                str(bundle),
-                "--yes",
-            ],
-            operation="sign-blob",
-            interactive=True,
-        )
-    except AttestationError:
-        bundle.unlink(missing_ok=True)
-        raise
-
-    try:
-        if bundle.stat().st_size == 0:
-            raise AttestationError(f"cosign produced an empty bundle: {bundle_path!r}")
-    except FileNotFoundError as exc:
-        raise AttestationError(f"cosign did not produce bundle: {bundle_path!r}") from exc
+    with _stage(bundle) as signed:
+        _sign(statement, signed, cosign)
+        _publish(signed, bundle)
 
 
 def create_signed_attestation(
@@ -167,21 +193,24 @@ def create_signed_attestation(
     """Write and keylessly sign one canonical RuntimeTruth in-toto statement."""
     statement = Path(statement_path)
     bundle = Path(bundle_path)
+    _require_new(statement)
+    _require_new(bundle)
+    if statement.resolve() == bundle.resolve():
+        raise AttestationError("statement and bundle need distinct paths")
 
-    if statement.exists():
-        raise AttestationError(f"refusing to overwrite existing file: {statement_path!r}")
-    if bundle.exists():
-        raise AttestationError(f"refusing to overwrite existing file: {bundle_path!r}")
-
-    try:
-        digest = write_statement(baseline, statement_path)
-        sign_statement(statement_path, bundle_path, cosign=cosign)
-    except Exception:
-        statement.unlink(missing_ok=True)
-        bundle.unlink(missing_ok=True)
-        raise
-
-    return digest
+    with _stage(statement) as staged, _stage(bundle) as signed:
+        digest = write_statement(baseline, str(staged))
+        _sign(staged, signed, cosign)
+        _publish(staged, statement)
+        try:
+            _publish(signed, bundle)
+        except AttestationError:
+            # A competing writer may have replaced our statement since the first link.
+            with suppress(FileNotFoundError):
+                if os.path.samestat(staged.stat(), statement.lstat()):
+                    statement.unlink()
+            raise
+        return digest
 
 
 def verify_statement_signature(
@@ -261,6 +290,8 @@ def load_statement(statement_path: str) -> dict[str, object]:
         decoded = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
     except json.JSONDecodeError as exc:
         raise AttestationError(f"invalid attestation statement JSON: {exc.msg}") from exc
+    except ValueError as exc:
+        raise AttestationError(f"invalid attestation statement JSON: {exc}") from exc
 
     statement = _object(decoded, field="attestation statement")
     try:
@@ -319,12 +350,11 @@ def validate_statement(statement: dict[str, object], baseline: Snapshot) -> str:
     }
     if set(predicate) != expected_predicate_keys:
         raise AttestationError("attestation predicate fields do not match RuntimeTruth schema v1")
-    if predicate.get("attestation_schema_version") != ATTESTATION_SCHEMA_VERSION:
-        raise AttestationError(
-            f"unsupported attestation schema version: "
-            f"{predicate.get('attestation_schema_version')!r}"
-        )
-    if predicate.get("snapshot_schema_version") != baseline.schema_version:
+    attestation_version = predicate["attestation_schema_version"]
+    if type(attestation_version) is not int or attestation_version != ATTESTATION_SCHEMA_VERSION:
+        raise AttestationError(f"unsupported attestation schema version: {attestation_version!r}")
+    snapshot_version = predicate["snapshot_schema_version"]
+    if type(snapshot_version) is not int or snapshot_version != baseline.schema_version:
         raise AttestationError("attestation snapshot schema version does not match baseline")
     if predicate.get("canonicalization") != CANONICALIZATION:
         raise AttestationError(

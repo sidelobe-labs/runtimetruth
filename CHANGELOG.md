@@ -6,6 +6,14 @@ RuntimeTruth is pre-release software. Snapshot and report schemas are versioned 
 
 ## [Unreleased]
 
+### Fixed
+
+- Reject unavailable instruction fingerprints and MCP catalogs when verification depends on them. Keep missing instruction inventories distinct from empty inventories.
+- Include changes to submodules in Git's dirty flag and preserve carriage returns in worktree paths.
+- Report Git, systemctl and Codex startup failures, closed Codex pipes and oversized JSON integers without a traceback.
+- Require integer schema versions in signed statements.
+- Keep existing statement and bundle files intact when signing jobs overlap.
+
 ## [0.2.4] - 2026-11-10
 
 ### Fixed
