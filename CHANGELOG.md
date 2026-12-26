@@ -6,6 +6,10 @@ RuntimeTruth is pre-release software. Snapshot and report schemas are versioned 
 
 ## [Unreleased]
 
+### Fixed
+
+- report TOML policy integers beyond Python's digit limit as contextual input errors instead of uncaught exceptions.
+
 ## [0.2.4] - 2026-11-10
 
 ### Fixed
