@@ -42,7 +42,8 @@ def load_policy(path: str) -> VerificationPolicy:
         raise PolicyError(f"policy {path!r} must be UTF-8 TOML") from exc
     except OSError as exc:
         raise PolicyError(f"could not read policy {path!r}: {exc.strerror}") from exc
-    except tomllib.TOMLDecodeError as exc:
+    # TOML integer conversion can raise plain ValueError at Python's digit limit.
+    except ValueError as exc:
         raise PolicyError(f"invalid policy {path!r}: {exc}") from exc
 
     allowed_keys = {"version", "protect"}
